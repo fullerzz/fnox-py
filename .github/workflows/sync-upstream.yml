@@ -34,13 +34,13 @@ jobs:
       head: ${{ steps.sync.outputs.head }}
       pr: ${{ steps.sync.outputs.pr }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --frozen
 
       - name: Check rolling PR and sync from main
@@ -75,7 +75,7 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "updated=true" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.sync.outputs.updated == 'true'
         with:
           name: fnox-update
@@ -97,13 +97,13 @@ jobs:
       HEAD_SHA: ${{ needs.sync.outputs.head }}
       PR: ${{ needs.sync.outputs.pr }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: fnox-update
           path: ${{ runner.temp }}/update
@@ -134,7 +134,7 @@ jobs:
             commit -m "chore: bump bundled fnox to $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         id: app
         if: vars.FNOX_SYNC_APP_ID != ''
         with:
