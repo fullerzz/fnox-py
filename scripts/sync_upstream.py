@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the latest jdx/fnox release and update FNOX_VERSION.txt + FNOX_HASHES.json.
-
-Usage:
-    python scripts/sync_upstream.py [--token TOKEN] [--dry-run] [--force]
-
-Structured stdout for workflow consumption:
-    VERSION=1.19.0
-    RELEASE_URL=https://github.com/jdx/fnox/releases/tag/v1.19.0
-    UPDATED=true
-    RELEASE_NOTES_START
-    <upstream release notes markdown>
-    RELEASE_NOTES_END
-"""
+"""Sync bundled fnox hashes from the latest stable release or a specific --version."""
 
 from __future__ import annotations
 
@@ -19,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -35,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = REPO_ROOT / "FNOX_VERSION.txt"
 HASHES_FILE = REPO_ROOT / "FNOX_HASHES.json"
 
-GITHUB_API_URL = "https://api.github.com/repos/jdx/fnox/releases/latest"
+GITHUB_API_URL = "https://api.github.com/repos/jdx/fnox/releases"
 GITHUB_RELEASE_URL = "https://github.com/jdx/fnox/releases/download"
 
 ASSET_NAMES: list[str] = [
@@ -49,9 +38,8 @@ ASSET_NAMES: list[str] = [
 
 
 class ReleaseInfo(TypedDict):
-    tag_name: str
-    html_url: str
-    body: str
+    version: str
+    digests: dict[str, str | None]
 
 
 class AssetHashes(TypedDict):
@@ -59,9 +47,15 @@ class AssetHashes(TypedDict):
     binary_sha256: str
 
 
-def _fetch_latest_release(token: str | None = None) -> ReleaseInfo:
-    """GET /repos/jdx/fnox/releases/latest and return release metadata."""
-    req = Request(GITHUB_API_URL)  # noqa: S310
+def _normalize_version(tag: str) -> str:
+    if not isinstance(tag, str) or not re.fullmatch(r"v?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise ValueError("Expected a stable fnox version (vX.Y.Z or X.Y.Z)")
+    return tag.removeprefix("v")
+
+
+def _fetch_release(token: str | None = None, version: str | None = None) -> ReleaseInfo:
+    endpoint = "latest" if version is None else f"tags/v{_normalize_version(version)}"
+    req = Request(f"{GITHUB_API_URL}/{endpoint}")  # noqa: S310
     req.add_header("Accept", "application/vnd.github+json")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -69,22 +63,22 @@ def _fetch_latest_release(token: str | None = None) -> ReleaseInfo:
     with urlopen(req) as resp:  # noqa: S310
         data = json.loads(resp.read().decode())
 
+    resolved = _normalize_version(data["tag_name"])
+    if data.get("draft") or data.get("prerelease"):
+        raise ValueError("Expected a published stable release")
+    if version is not None and resolved != version:
+        raise ValueError("Release tag does not match requested version")
     return ReleaseInfo(
-        tag_name=data["tag_name"],
-        html_url=data["html_url"],
-        body=data.get("body", ""),
+        version=resolved,
+        digests={asset["name"]: asset.get("digest") for asset in data.get("assets", [])},
     )
-
-
-def _normalize_version(tag: str) -> str:
-    return tag.removeprefix("v")
 
 
 def _read_current_version() -> str | None:
     if not VERSION_FILE.is_file():
         return None
     text = VERSION_FILE.read_text().strip()
-    return text if text else None
+    return _normalize_version(text) if text else None
 
 
 def _archive_url(version: str, asset_name: str) -> str:
@@ -132,7 +126,7 @@ def _extract_binary_and_hash(archive: Path, asset_name: str, work_dir: Path) -> 
     raise FileNotFoundError(msg)
 
 
-def _compute_platform_hashes(version: str, work_dir: Path) -> dict[str, AssetHashes]:
+def _compute_platform_hashes(version: str, work_dir: Path, digests: dict[str, str | None]) -> dict[str, AssetHashes]:
     """Download and hash all platform archives and binaries."""
     hashes: dict[str, AssetHashes] = {}
 
@@ -144,6 +138,10 @@ def _compute_platform_hashes(version: str, work_dir: Path) -> dict[str, AssetHas
         print(f"  Downloading {asset_name}...")
         _download_archive(url, archive_path)
         archive_hash = _sha256_digest(archive_path)
+
+        expected = digests.get(archive_path.name)
+        if expected is not None and expected != f"sha256:{archive_hash}":
+            raise ValueError(f"GitHub digest mismatch for {archive_path.name}")
 
         binary_dir = work_dir / asset_name
         binary_dir.mkdir()
@@ -170,45 +168,45 @@ def _write_hashes_file(version: str, hashes: dict[str, AssetHashes]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync fnox-py with latest upstream jdx/fnox release")
+    parser.add_argument("--version", type=_normalize_version, help="Fetch a specific stable release")
+    parser.add_argument("--backfill", action="store_true", help="Allow an older --version on a separate release branch")
+    parser.add_argument("--proposed-version", type=_normalize_version, help="Version already proposed by the open PR")
     parser.add_argument("--token", help="GitHub API token (or set GH_TOKEN / GITHUB_TOKEN env var)")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and compute but do not write files")
     parser.add_argument("--force", action="store_true", help="Update even if version matches")
     args = parser.parse_args()
+    if args.backfill and not args.version:
+        parser.error("--backfill requires --version")
 
     token = args.token or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
 
-    print("Fetching latest jdx/fnox release...")
-    release = _fetch_latest_release(token)
-    latest_version = _normalize_version(release["tag_name"])
-    current_version = _read_current_version()
+    release = _fetch_release(token, args.version)
+    version = release["version"]
+    current = _read_current_version()
 
-    print(f"  Current: {current_version}")
-    print(f"  Latest:  {latest_version}")
-
-    if current_version == latest_version and not args.force:
-        print("Already up to date.")
-        print(f"VERSION={latest_version}")
-        print(f"RELEASE_URL={release['html_url']}")
+    print(f"VERSION={version}")
+    print(f"RELEASE_URL=https://github.com/jdx/fnox/releases/tag/v{version}")
+    if current and not args.backfill and tuple(map(int, version.split("."))) < tuple(map(int, current.split("."))):
+        print(f"Skipping downgrade from {current}.")
+        print("UPDATED=false")
+        return
+    if not args.force and version in (current, args.proposed_version):
+        print("Already current or proposed.")
         print("UPDATED=false")
         return
 
-    print(f"\nComputing hashes for v{latest_version}...")
+    print(f"Computing hashes for v{version}...")
     with tempfile.TemporaryDirectory() as work_dir:
-        hashes = _compute_platform_hashes(latest_version, Path(work_dir))
+        hashes = _compute_platform_hashes(version, Path(work_dir), release["digests"])
 
     if not args.dry_run:
-        _write_version_file(latest_version)
-        _write_hashes_file(latest_version, hashes)
-        print(f"\nUpdated FNOX_VERSION.txt and FNOX_HASHES.json to {latest_version}")
+        _write_version_file(version)
+        _write_hashes_file(version, hashes)
+        print(f"Updated FNOX_VERSION.txt and FNOX_HASHES.json to {version}")
     else:
-        print("\nDry run — files not written.")
+        print("Dry run — files not written.")
 
-    print(f"VERSION={latest_version}")
-    print(f"RELEASE_URL={release['html_url']}")
     print("UPDATED=true")
-    print("RELEASE_NOTES_START")
-    print(release["body"])
-    print("RELEASE_NOTES_END")
 
 
 if __name__ == "__main__":

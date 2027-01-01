@@ -4,7 +4,9 @@ import json
 from typing import Any
 from unittest.mock import MagicMock
 
-from fnox_py import api
+import pytest
+
+from fnox_py import FnoxError, api
 from tests.conftest import make_result
 
 
@@ -24,7 +26,10 @@ def test_get_with_profile_and_base64(mock_run: MagicMock) -> None:
 
 
 def test_export_json(mock_run: MagicMock) -> None:
-    data = {"KEY1": "val1", "KEY2": "val2"}
+    data = {
+        "secrets": {"KEY1": "val1", "KEY2": "val2"},
+        "metadata": {"profile": "default", "total_secrets": 2, "exported_at": "2026-12-31T11:07:00Z"},
+    }
     mock_run.return_value = make_result(stdout=json.dumps(data) + "\n")
     result = api.export_json()
     assert result == data
@@ -32,10 +37,19 @@ def test_export_json(mock_run: MagicMock) -> None:
 
 
 def test_export_json_with_profile(mock_run: MagicMock) -> None:
-    mock_run.return_value = make_result(stdout="{}\n")
+    mock_run.return_value = make_result(stdout='{"secrets": {}, "metadata": null}\n')
     api.export_json(profile="staging")
     args = mock_run.call_args[0][0]
     assert args == ["export", "--profile", "staging", "--format", "json"]
+
+
+@pytest.mark.parametrize(
+    "output", ["not-json", "[]", "{}", '{"secrets": {"key": 3}}', '{"secrets": {}, "metadata": []}']
+)
+def test_invalid_export(mock_run: MagicMock, output: str) -> None:
+    mock_run.return_value = make_result(stdout=output)
+    with pytest.raises(FnoxError, match="Invalid"):
+        api.export_json()
 
 
 def test_schema(mock_run: MagicMock) -> None:
@@ -49,6 +63,7 @@ def test_profiles(mock_run: MagicMock) -> None:
     mock_run.return_value = make_result(stdout="default\nprod\nstaging\n")
     result = api.profiles()
     assert result == ["default", "prod", "staging"]
+    mock_run.assert_called_once_with(["profiles", "--complete"], env=None, cwd=None, timeout=None)
 
 
 def test_profiles_empty(mock_run: MagicMock) -> None:
@@ -61,6 +76,7 @@ def test_providers(mock_run: MagicMock) -> None:
     mock_run.return_value = make_result(stdout="aws\nvault\n")
     result = api.providers()
     assert result == ["aws", "vault"]
+    mock_run.assert_called_once_with(["provider", "list"], env=None, cwd=None, timeout=None)
 
 
 def test_config_files(mock_run: MagicMock) -> None:
@@ -83,6 +99,14 @@ def test_lease_create_with_options(mock_run: MagicMock) -> None:
     api.lease_create("vault", duration="1h", label="test")
     args = mock_run.call_args[0][0]
     assert args == ["lease", "create", "--duration", "1h", "--label", "test", "--format", "json", "vault"]
+
+
+def test_invalid_json_objects(mock_run: MagicMock) -> None:
+    mock_run.return_value = make_result(stdout="[]")
+    with pytest.raises(FnoxError, match="JSON object"):
+        api.schema()
+    with pytest.raises(FnoxError, match="JSON object"):
+        api.lease_create("vault")
 
 
 def test_version(mock_run: MagicMock) -> None:

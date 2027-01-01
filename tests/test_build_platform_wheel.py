@@ -30,16 +30,18 @@ def mod() -> ModuleType:
     return _load_module()
 
 
-def test_normalize_fnox_version_strips_v_prefix(mod) -> None:
+def test_normalize_fnox_version_strips_v_prefix(mod: ModuleType) -> None:
     assert mod._normalize_fnox_version("v1.2.3") == "1.2.3"
     assert mod._normalize_fnox_version("1.2.3") == "1.2.3"
 
 
-def test_resolve_fnox_version_uses_requested_value(mod) -> None:
+def test_resolve_fnox_version_uses_requested_value(mod: ModuleType) -> None:
     assert mod._resolve_fnox_version("v1.2.3") == "1.2.3"
 
 
-def test_resolve_fnox_version_reads_version_file(mod, monkeypatch, tmp_path) -> None:
+def test_resolve_fnox_version_reads_version_file(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     version_file = tmp_path / "FNOX_VERSION.txt"
     version_file.write_text("v1.18.0\n")
     monkeypatch.setattr(mod, "VERSION_FILE", version_file)
@@ -47,14 +49,18 @@ def test_resolve_fnox_version_reads_version_file(mod, monkeypatch, tmp_path) -> 
     assert mod._resolve_fnox_version(None) == "1.18.0"
 
 
-def test_resolve_fnox_version_raises_when_file_missing(mod, monkeypatch, tmp_path) -> None:
+def test_resolve_fnox_version_raises_when_file_missing(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(mod, "VERSION_FILE", tmp_path / "nonexistent.txt")
 
     with pytest.raises(FileNotFoundError, match=r"FNOX_VERSION\.txt not found"):
         mod._resolve_fnox_version(None)
 
 
-def test_resolve_expected_hashes_reads_hash_manifest(mod, monkeypatch, tmp_path) -> None:
+def test_resolve_expected_hashes_reads_hash_manifest(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     hashes_file = tmp_path / "FNOX_HASHES.json"
     hashes_file.write_text(
         json.dumps(
@@ -78,14 +84,18 @@ def test_resolve_expected_hashes_reads_hash_manifest(mod, monkeypatch, tmp_path)
     }
 
 
-def test_resolve_expected_hashes_raises_when_file_missing(mod, monkeypatch, tmp_path) -> None:
+def test_resolve_expected_hashes_raises_when_file_missing(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(mod, "HASHES_FILE", tmp_path / "nonexistent.json")
 
     with pytest.raises(FileNotFoundError, match=r"FNOX_HASHES\.json not found"):
         mod._resolve_expected_hashes("1.18.0", ["fnox-x86_64-unknown-linux-gnu"])
 
 
-def test_resolve_expected_hashes_requires_manifest_entry(mod, monkeypatch, tmp_path) -> None:
+def test_resolve_expected_hashes_requires_manifest_entry(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     hashes_file = tmp_path / "FNOX_HASHES.json"
     hashes_file.write_text("{}")
     monkeypatch.setattr(mod, "HASHES_FILE", hashes_file)
@@ -94,7 +104,7 @@ def test_resolve_expected_hashes_requires_manifest_entry(mod, monkeypatch, tmp_p
         mod._resolve_expected_hashes("1.18.0", ["fnox-x86_64-unknown-linux-gnu"])
 
 
-def test_verify_sha256_raises_on_mismatch(mod, tmp_path) -> None:
+def test_verify_sha256_raises_on_mismatch(mod: ModuleType, tmp_path: Path) -> None:
     sample = tmp_path / "sample.txt"
     sample.write_text("hello")
 
@@ -102,7 +112,9 @@ def test_verify_sha256_raises_on_mismatch(mod, tmp_path) -> None:
         mod._verify_sha256(sample, "deadbeef", "sample")
 
 
-def test_download_binary_verifies_archive_and_binary_hashes(mod, monkeypatch, tmp_path) -> None:
+def test_download_binary_verifies_archive_and_binary_hashes(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     archive_path = tmp_path / "fnox-x86_64-unknown-linux-gnu.tar.gz"
     binary_bytes = b"fake fnox binary"
     dest_dir = tmp_path / "dest"
@@ -133,7 +145,9 @@ def test_download_binary_verifies_archive_and_binary_hashes(mod, monkeypatch, tm
     assert extracted.read_bytes() == binary_bytes
 
 
-def test_download_binary_rejects_unexpected_binary_hash(mod, monkeypatch, tmp_path) -> None:
+def test_download_binary_rejects_unexpected_binary_hash(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     archive_path = tmp_path / "fnox-x86_64-pc-windows-msvc.zip"
     binary_bytes = b"fake fnox.exe"
     dest_dir = tmp_path / "dest"

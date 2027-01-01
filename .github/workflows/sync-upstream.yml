@@ -5,117 +5,157 @@ on:
     - cron: "0 0,6,12,18 * * *"
   workflow_dispatch:
     inputs:
+      version:
+        description: "Stable fnox version (defaults to latest)"
+        type: string
       force:
-        description: "Force update even if version matches"
-        required: false
+        description: "Recompute even if current or already proposed"
         type: boolean
         default: false
 
+concurrency:
+  group: sync-fnox-latest
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  pull-requests: read
+
+env:
+  BRANCH: sync/fnox-latest
 
 jobs:
   sync:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.sync.outputs.updated }}
+      base: ${{ steps.sync.outputs.base }}
+      head: ${{ steps.sync.outputs.head }}
+      pr: ${{ steps.sync.outputs.pr }}
     steps:
       - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
         with:
-          enable-cache: true
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Python
-        run: uv python install
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --frozen
 
-      - name: Install dependencies
-        run: uv sync --frozen
-
-      - name: Read current version
-        id: current
-        run: echo "version=$(cat FNOX_VERSION.txt | tr -d '[:space:]')" >> "$GITHUB_OUTPUT"
-
-      - name: Run sync script
+      - name: Check rolling PR and sync from main
         id: sync
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
         run: |
+          set -euo pipefail
+          prs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f head="$GITHUB_REPOSITORY_OWNER:$BRANCH")
+          pr=$(jq -er 'if length == 0 then "" elif length == 1 and .[0].base.ref == "main"
+                       then .[0].number else error("Unexpected rolling PR") end' <<< "$prs")
+          head=$(git for-each-ref --format='%(objectname)' "refs/remotes/origin/$BRANCH")
+          [[ -z "$head" || "$head" =~ ^[0-9a-f]{40}$ ]] || exit 1
           args=()
-          if [ "${{ inputs.force }}" = "true" ]; then
-            args+=(--force)
+          if [[ -n "$pr" ]]; then
+            [[ -n "$head" && "$head" == "$(jq -r '.[0].head.sha' <<< "$prs")" ]] || exit 1
+            proposed=$(git show "$head:FNOX_VERSION.txt")
+            args+=(--proposed-version "$proposed")
           fi
+          if [[ -n "$VERSION" ]]; then args+=(--version "$VERSION"); fi
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          uv run --frozen python scripts/sync_upstream.py "${args[@]}"
+          if git diff --quiet -- FNOX_VERSION.txt FNOX_HASHES.json; then exit 0; fi
 
-          output=$(uv run python scripts/sync_upstream.py "${args[@]}")
-          echo "$output"
+          uv run --frozen just sync-version
+          uv run --frozen python scripts/release_version.py
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "updated=true" >> "$GITHUB_OUTPUT"
 
-          version=$(echo "$output" | grep '^VERSION=' | cut -d= -f2)
-          release_url=$(echo "$output" | grep '^RELEASE_URL=' | cut -d= -f2-)
-          updated=$(echo "$output" | grep '^UPDATED=' | cut -d= -f2)
-
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "release_url=$release_url" >> "$GITHUB_OUTPUT"
-          echo "updated=$updated" >> "$GITHUB_OUTPUT"
-
-          release_notes=$(echo "$output" | sed -n '/^RELEASE_NOTES_START$/,/^RELEASE_NOTES_END$/{ /^RELEASE_NOTES_START$/d; /^RELEASE_NOTES_END$/d; p; }')
-          {
-            echo "release_notes<<NOTES_EOF"
-            echo "$release_notes"
-            echo "NOTES_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Check for existing PR
+      - uses: actions/upload-artifact@v4
         if: steps.sync.outputs.updated == 'true'
-        id: check_pr
+        with:
+          name: fnox-update
+          path: |
+            FNOX_VERSION.txt
+            FNOX_HASHES.json
+            pyproject.toml
+            uv.lock
+
+  # Use a fresh runner. No project scripts or dependencies run in this job.
+  publish:
+    needs: sync
+    if: needs.sync.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      HEAD_SHA: ${{ needs.sync.outputs.head }}
+      PR: ${{ needs.sync.outputs.pr }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: fnox-update
+          path: ${{ runner.temp }}/update
+
+      - name: Verify branch ownership and prepare commit
+        id: commit
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_SHA: ${{ needs.sync.outputs.base }}
         run: |
-          branch="sync/fnox-${{ steps.sync.outputs.version }}"
-          existing=$(gh pr list --head "$branch" --state open --json number --jq 'length')
-          echo "exists=$([[ "$existing" -gt 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-
-      - name: Run just sync-version
-        if: steps.sync.outputs.updated == 'true' && steps.check_pr.outputs.exists == 'false'
-        run: uv run just sync-version
-
-      - name: Create PR
-        if: steps.sync.outputs.updated == 'true' && steps.check_pr.outputs.exists == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_NOTES: ${{ steps.sync.outputs.release_notes }}
-        run: |
-          branch="${{ steps.check_pr.outputs.branch }}"
-          new_version="${{ steps.sync.outputs.version }}"
-          old_version="${{ steps.current.outputs.version }}"
-          release_url="${{ steps.sync.outputs.release_url }}"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git push origin --delete "$branch" 2>/dev/null || true
-          git checkout -b "$branch"
-          git add FNOX_VERSION.txt FNOX_HASHES.json pyproject.toml uv.lock
-
-          if git diff --cached --quiet; then
-            echo "No file changes detected, skipping PR creation"
-            exit 0
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || { echo "main moved, rerun sync"; exit 1; }
+          files=(FNOX_VERSION.txt FNOX_HASHES.json pyproject.toml uv.lock)
+          # A previous push may have succeeded without opening a PR.
+          if [[ -n "$HEAD_SHA" ]] && ! git merge-base --is-ancestor "$HEAD_SHA" HEAD; then
+            previous=$(git show "$HEAD_SHA:FNOX_VERSION.txt")
+            [[ "$(git show -s --format=%ce "$HEAD_SHA")" == "41898282+github-actions[bot]@users.noreply.github.com" ]]
+            [[ "$(git show -s --format=%s "$HEAD_SHA")" == "chore: bump bundled fnox to $previous" ]]
+            [[ "$(git show -s --format=%P "$HEAD_SHA")" == "$(git merge-base HEAD "$HEAD_SHA")" ]]
+            git diff --quiet "$HEAD_SHA^" "$HEAD_SHA" -- . \
+              ':!FNOX_VERSION.txt' ':!FNOX_HASHES.json' ':!pyproject.toml' ':!uv.lock'
           fi
+          for file in "${files[@]}"; do cp "$RUNNER_TEMP/update/$file" "$file"; done
+          version=$(cat FNOX_VERSION.txt)
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git add -- "${files[@]}"
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "chore: bump bundled fnox to $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-          git commit -m "chore: bump bundled fnox to $new_version"
-          git push -u origin "$branch"
+      - uses: actions/create-github-app-token@v2
+        id: app
+        if: vars.FNOX_SYNC_APP_ID != ''
+        with:
+          app-id: ${{ vars.FNOX_SYNC_APP_ID }}
+          private-key: ${{ secrets.FNOX_SYNC_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
-          cat > /tmp/pr-body.md <<BODY_EOF
-          ## Upstream release
-
-          Bumps bundled fnox binary from $old_version to $new_version.
-
-          **Release**: $release_url
-
-          ## Release notes
-
-          $RELEASE_NOTES
-          BODY_EOF
-
-          gh pr create \
-            --title "chore: bump bundled fnox to $new_version" \
-            --body-file /tmp/pr-body.md
+      - name: Push and create or update rolling PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          VERSION: ${{ steps.commit.outputs.version }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper='!gh auth git-credential' push \
+            --force-with-lease="refs/heads/$BRANCH:$HEAD_SHA" origin "HEAD:refs/heads/$BRANCH"
+          title="chore: bump bundled fnox to $VERSION"
+          body="Upstream release: https://github.com/jdx/fnox/releases/tag/v$VERSION"
+          if [[ -n "$PR" ]]; then
+            gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -f title="$title" -f body="$body"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"
+          fi

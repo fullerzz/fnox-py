@@ -13,9 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.12", "3.13", "3.14", "3.15"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -28,11 +32,29 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Show Python version
+        run: uv run --frozen python -c "import sys; print(sys.version)"
+
       - name: Run tests
-        run: uv run pytest -v
+        run: uv run --frozen pytest -v
 
       - name: Run linting
-        run: uv run ruff check src/ tests/ scripts/
+        run: uv run --frozen ruff check src/ tests/ scripts/
+
+      - name: Check formatting
+        run: uv run --frozen ruff format --check src/ tests/ scripts/
 
       - name: Run type checking
-        run: uv run mypy src/
+        run: uv run --frozen mypy src/ tests/ scripts/
+
+      - name: Run ty
+        run: uv run --frozen ty check src/ tests/ scripts/
+
+      - name: Verify the installed Linux wheel
+        if: matrix.python-version == '3.14'
+        run: |
+          uv run --frozen python scripts/release_version.py
+          uv run --frozen python scripts/build_platform_wheel.py --platforms fnox-x86_64-unknown-linux-gnu
+          uv venv .smoke
+          uv pip install --python .smoke --no-index --only-binary :all: --find-links dist fnox-py
+          .smoke/bin/python -I tests/smoke_wheel.py

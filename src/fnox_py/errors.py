@@ -17,7 +17,7 @@ class FnoxCommandError(FnoxError):
         self.stdout = stdout
         self.stderr = stderr
         self.cmd = cmd
-        super().__init__(f"fnox failed with exit code {returncode}: {stderr.strip() or stdout.strip()}")
+        super().__init__(f"fnox failed with exit code {returncode}")
 
 
 class FnoxTimeoutError(FnoxError):

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "America/Phoenix",
+  "schedule": ["* 0-5 * * 1"],
+  "automerge": false,
+  "vulnerabilityAlerts": { "schedule": ["at any time"], "prCreation": "immediate" },
+  "packageRules": [
+    { "matchManagers": ["github-actions"], "groupName": "GitHub Actions" },
+    { "matchManagers": ["pep621"], "matchDepTypes": ["dependency-groups"], "groupName": "Python development dependencies" }
+  ]
+}

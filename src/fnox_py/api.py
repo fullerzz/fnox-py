@@ -3,9 +3,25 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 
 from . import runner
+from .errors import FnoxError
+
+
+class ExportData(TypedDict):
+    secrets: dict[str, str]
+    metadata: NotRequired[dict[str, object] | None]
+
+
+def _json_object(stdout: str) -> dict[str, Any]:
+    try:
+        data = json.loads(stdout)
+    except json.JSONDecodeError:
+        raise FnoxError("Invalid JSON from fnox") from None
+    if not isinstance(data, dict):
+        raise FnoxError("Invalid fnox response: expected a JSON object")
+    return data
 
 
 def get(
@@ -34,14 +50,20 @@ def export_json(
     env: Mapping[str, str] | None = None,
     cwd: str | Path | None = None,
     timeout: float | None = None,
-) -> dict[str, str]:
-    """Export all secrets as a JSON dictionary."""
+) -> ExportData:
+    """Return the fnox export document, including secrets and optional metadata."""
     args: list[str] = ["export"]
     if profile is not None:
         args.extend(["--profile", profile])
     args.extend(["--format", "json"])
     result = runner.run(args, env=env, cwd=cwd, timeout=timeout)
-    return json.loads(result.stdout)  # type: ignore[no-any-return]
+    data = _json_object(result.stdout)
+    secrets = data.get("secrets")
+    if not isinstance(secrets, dict) or not all(isinstance(value, str) for value in secrets.values()):
+        raise FnoxError("Invalid fnox export: expected a mapping of secret names to strings")
+    if data.get("metadata") is not None and not isinstance(data["metadata"], dict):
+        raise FnoxError("Invalid fnox export metadata")
+    return cast(ExportData, data)
 
 
 def schema(
@@ -50,7 +72,7 @@ def schema(
 ) -> dict[str, Any]:
     """Return the fnox JSON schema."""
     result = runner.run(["schema"], timeout=timeout)
-    return json.loads(result.stdout)  # type: ignore[no-any-return]
+    return _json_object(result.stdout)
 
 
 def profiles(
@@ -60,7 +82,7 @@ def profiles(
     timeout: float | None = None,
 ) -> list[str]:
     """List available profiles."""
-    result = runner.run(["profiles"], env=env, cwd=cwd, timeout=timeout)
+    result = runner.run(["profiles", "--complete"], env=env, cwd=cwd, timeout=timeout)
     return result.stdout.strip().splitlines()
 
 
@@ -71,7 +93,7 @@ def providers(
     timeout: float | None = None,
 ) -> list[str]:
     """List available providers."""
-    result = runner.run(["providers"], env=env, cwd=cwd, timeout=timeout)
+    result = runner.run(["provider", "list"], env=env, cwd=cwd, timeout=timeout)
     return result.stdout.strip().splitlines()
 
 
@@ -95,7 +117,7 @@ def lease_create(
     cwd: str | Path | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Create a lease and return its metadata."""
+    """Create a lease and return its credentials and lease details."""
     args: list[str] = ["lease", "create"]
     if duration is not None:
         args.extend(["--duration", duration])
@@ -103,7 +125,7 @@ def lease_create(
         args.extend(["--label", label])
     args.extend(["--format", "json", backend])
     result = runner.run(args, env=env, cwd=cwd, timeout=timeout)
-    return json.loads(result.stdout)  # type: ignore[no-any-return]
+    return _json_object(result.stdout)
 
 
 def version(

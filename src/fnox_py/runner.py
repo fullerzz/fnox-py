@@ -15,9 +15,9 @@ from .errors import FnoxCommandError, FnoxNotFoundError, FnoxTimeoutError
 @dataclasses.dataclass(frozen=True, slots=True)
 class FnoxResult:
     returncode: int
-    stdout: str
-    stderr: str
-    cmd: list[str]
+    stdout: str = dataclasses.field(repr=False)
+    stderr: str = dataclasses.field(repr=False)
+    cmd: list[str] = dataclasses.field(repr=False)
 
 
 def run(
@@ -49,7 +49,7 @@ def run(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise FnoxTimeoutError(f"fnox timed out after {exc.timeout}s") from exc
+        raise FnoxTimeoutError(f"fnox timed out after {exc.timeout}s") from None
     except FileNotFoundError as exc:
         raise FnoxNotFoundError(str(exc)) from exc
 

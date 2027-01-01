@@ -1,4 +1,5 @@
 from .api import (
+    ExportData,
     config_files,
     export_json,
     get,
@@ -13,6 +14,7 @@ from .errors import FnoxCommandError, FnoxError, FnoxNotFoundError, FnoxTimeoutE
 from .runner import FnoxResult, run
 
 __all__ = [
+    "ExportData",
     "FnoxCommandError",
     "FnoxError",
     "FnoxNotFoundError",
