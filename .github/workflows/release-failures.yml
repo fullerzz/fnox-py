@@ -1,0 +1,43 @@
+name: Release failure alerts
+
+on:
+  workflow_run:
+    workflows: [Sync upstream fnox, Automated Tags, Release]
+    types: [completed]
+
+permissions:
+  issues: write
+
+jobs:
+  notify:
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: release-alert-${{ github.event.workflow_run.workflow_id }}
+      queue: max
+    steps:
+      # Never check out or run code from the triggering workflow.
+      - name: Notify the maintainer and reuse the open issue for this workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          title="Release automation failed: $WORKFLOW"
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT"
+          issues="repos/$GITHUB_REPOSITORY/issues"
+          issue=$(gh api --paginate "$issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
+            jq -sr --arg title "$title" 'first(.[][] | select(.pull_request == null and
+              .user.login == "github-actions[bot]" and .title == $title) | .number) // empty')
+          if [[ -n "$issue" ]]; then
+            gh api "$issues/$issue/comments" -f body="Another failure: $run" --jq .html_url
+          else
+            body="@$GITHUB_REPOSITORY_OWNER please investigate [the failed run]($run)."
+            body+=" Check for partial publication before retrying. Close this issue after verifying recovery."
+            gh api "$issues" -f title="$title" -f body="$body" --jq .html_url
+          fi
