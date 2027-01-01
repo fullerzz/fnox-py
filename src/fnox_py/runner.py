@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from .binary import find_fnox_bin
-from .errors import FnoxCommandError, FnoxNotFoundError, FnoxTimeoutError
+from .errors import FnoxCommandError, FnoxError, FnoxNotFoundError, FnoxTimeoutError
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -29,7 +29,7 @@ def run(
     timeout: float | None = None,
     input: str | None = None,
 ) -> FnoxResult:
-    """Run fnox with the given arguments and return the result."""
+    """Capture UTF-8 output without translating newlines inside secrets."""
     fnox = find_fnox_bin()
     cmd = [fnox, *args]
 
@@ -41,11 +41,10 @@ def run(
         proc = subprocess.run(  # noqa: S603
             cmd,
             capture_output=True,
-            text=True,
             env=run_env,
             cwd=cwd,
             timeout=timeout,
-            input=input,
+            input=input.encode() if input is not None else None,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -53,17 +52,16 @@ def run(
     except FileNotFoundError as exc:
         raise FnoxNotFoundError(str(exc)) from exc
 
-    result = FnoxResult(
-        returncode=proc.returncode,
-        stdout=proc.stdout,
-        stderr=proc.stderr,
-        cmd=cmd,
-    )
+    try:
+        stdout = proc.stdout.decode(errors="replace" if proc.returncode else "strict")
+    except UnicodeDecodeError:
+        raise FnoxError("Expected UTF-8 text, got binary output from fnox") from None
+    stderr = proc.stderr.decode(errors="replace")
 
     if check and proc.returncode != 0:
-        raise FnoxCommandError(proc.returncode, proc.stdout, proc.stderr, cmd)
+        raise FnoxCommandError(proc.returncode, stdout, stderr, cmd)
 
-    return result
+    return FnoxResult(proc.returncode, stdout, stderr, cmd)
 
 
 def run_passthrough(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
@@ -33,7 +34,7 @@ def get(
     cwd: str | Path | None = None,
     timeout: float | None = None,
 ) -> str:
-    """Get a single secret value by key."""
+    """Get a text secret. For binary data, decode the returned base64 string yourself."""
     args: list[str] = ["get"]
     if profile is not None:
         args.extend(["--profile", profile])
@@ -41,7 +42,10 @@ def get(
         args.append("--base64-decode")
     args.append(key)
     result = runner.run(args, env=env, cwd=cwd, timeout=timeout)
-    return result.stdout.rstrip("\n")
+    # fnox writes binary payloads without a delimiter, even if they end in LF.
+    if base64_decode and any(c not in "\t\r\n" and unicodedata.category(c) == "Cc" for c in result.stdout):
+        raise FnoxError("Expected text, got binary output from fnox")
+    return result.stdout.removesuffix("\n")
 
 
 def export_json(
