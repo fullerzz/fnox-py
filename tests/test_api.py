@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from fnox_py import FnoxError, api
-from tests.conftest import make_result
+from tests.conftest import make_result, write_fake_script
 
 
 def test_get(mock_run: MagicMock) -> None:
@@ -23,6 +24,22 @@ def test_get_with_profile_and_base64(mock_run: MagicMock) -> None:
     assert result == "decoded"
     args = mock_run.call_args[0][0]
     assert args == ["get", "--profile", "prod", "--base64-decode", "KEY"]
+
+
+@pytest.mark.parametrize("decode", [False, True])
+def test_get_preserves_secret_newlines(monkeypatch_binary: Path, decode: bool) -> None:
+    write_fake_script(monkeypatch_binary, r"printf 'first\r\nlast\n\n'")
+    if api.get("KEY", base64_decode=decode) != "first\r\nlast\n":
+        pytest.fail("get must remove only the newline added by fnox")
+
+
+@pytest.mark.parametrize("payload", [r"\377", r"\000\001\n"])
+def test_get_rejects_decoded_binary(monkeypatch_binary: Path, payload: str) -> None:
+    write_fake_script(monkeypatch_binary, f"printf 'dummy{payload}'")
+    with pytest.raises(FnoxError, match="binary") as caught:
+        api.get("KEY", base64_decode=True)
+    if "dummy" in str(caught.value):
+        pytest.fail("binary data leaked into the error")
 
 
 def test_export_json(mock_run: MagicMock) -> None:

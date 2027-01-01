@@ -5,6 +5,7 @@ import sys
 import sysconfig
 import tempfile
 import tomllib
+from base64 import b64decode, b64encode
 from importlib.metadata import version
 from pathlib import Path
 
@@ -42,15 +43,23 @@ def main() -> None:
 
 def check_api(home: Path, binary: Path, expected: str) -> None:
     config = home / "fnox.toml"
+    text = "one\r\ntwo\n"
+    payload = b"\xff\x00\n"
     config.write_text(
         'root = true\n[providers.local]\ntype = "plain"\n'
         '[secrets]\nSAMPLE = { provider = "local", value = "sample" }\n'
         '[profiles.staging.secrets]\nSAMPLE = { provider = "local", value = "stage" }\n'
+        f'TEXT64 = {{ provider = "local", value = "{b64encode(text.encode()).decode()}" }}\n'
+        f'BINARY64 = {{ provider = "local", value = "{b64encode(payload).decode()}" }}\n'
     )
     if Path(fnox.find_fnox_bin()) != binary or fnox.version(timeout=15) != f"fnox {expected}":
         raise RuntimeError("Incorrect bundled binary or version")
     if fnox.get("SAMPLE") != "sample" or fnox.get("SAMPLE", profile="staging") != "stage":
         raise RuntimeError("Incorrect profile resolution")
+    if fnox.get("TEXT64", profile="staging", base64_decode=True) != text:
+        raise RuntimeError("Decoded text changed line breaks")
+    if b64decode(fnox.get("BINARY64", profile="staging"), validate=True) != payload:
+        raise RuntimeError("Binary secret did not round-trip")
     if fnox.providers() != ["local"] or sorted(fnox.profiles()) != ["default", "staging"]:
         raise RuntimeError("Incorrect provider/profile names")
     if fnox.export_json()["secrets"] != {"SAMPLE": "sample"}:

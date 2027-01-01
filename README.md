@@ -107,12 +107,16 @@ from fnox_py import get
 token = get("API_TOKEN", profile="prod")
 ```
 
-Decode base64 output:
+Decode base64 text. `get()` returns a string and preserves line breaks in the secret.
+For binary data stored inline, fetch the encoded value and decode it directly to bytes:
 
 ```python
+from base64 import b64decode
+
 from fnox_py import get
 
 decoded = get("TLS_CERT", base64_decode=True)
+keystore = b64decode(get("KEYSTORE"), validate=True)
 ```
 
 Export eligible secrets as JSON. The result preserves the upstream document, including optional `metadata`:
