@@ -10,11 +10,15 @@ Guidance for coding agents working in `fnox-py`.
 ## Repository Layout
 - `src/fnox_py/`: library code.
 - `tests/`: pytest suite.
-- `scripts/build_platform_wheel.py`: release helper that builds a pure wheel, injects upstream binaries, and emits platform wheels plus an sdist.
-- `pyproject.toml`: package metadata plus Ruff, mypy, and pyright configuration.
+- `scripts/build_platform_wheel.py`: release helper that builds a pure wheel, injects upstream binaries, and emits platform wheels plus a PAX-compatible sdist.
+- `scripts/sync_upstream.py`: upstream version/hash sync helper (including guarded `--backfill`).
+- `scripts/release_version.py`: checks version pins, lockfile, hash manifest entry, and release tag. The wheel builder verifies archive and binary hashes.
+- `pyproject.toml`: package metadata plus Ruff, mypy, ty, and Pyright configuration.
 - `.pre-commit-config.yaml`: local hook definitions.
 - `.github/workflows/ci.yml`: canonical CI commands.
 - `.github/workflows/release.yml`: release pipeline and artifact publishing flow.
+- `.github/workflows/sync-upstream.yml`: rolling upstream sync PR workflow.
+- `.github/workflows/automated-tags.yml`: creates release tags from `main` version bumps and dispatches Release.
 
 ## Agent Rules Files
 - No `.cursor/rules/` directory was found.
@@ -23,8 +27,8 @@ Guidance for coding agents working in `fnox-py`.
 - Treat this file as the canonical repo guidance unless those rule files are added later.
 
 ## Baseline Facts
-- Package manager and task runner: `uv`.
-- Build backend: `uv_build`.
+- Package manager and task runner: `uv`; `just` provides project recipes.
+- Build backend: `uv_build` (see `pyproject.toml` for the supported range).
 - Python requirement: `>=3.12`; local version pin in `.python-version`: `3.14`; Ruff target: `py313`.
 - Source layout is `src/`; import the package as `fnox_py`; console entry point is `fnox-py`.
 - Runtime behavior depends on finding a real `fnox` binary or the `FNOX_PY_BINARY` override.
@@ -33,28 +37,28 @@ Guidance for coding agents working in `fnox-py`.
 Run from the repo root.
 
 ```bash
-uv sync
 uv sync --frozen
+uv run --frozen just lint format-check typecheck test
 ```
 
-- Use `uv sync --frozen` for CI-parity installs from `uv.lock`.
-- Use `uv sync` for normal local setup or dependency refreshes.
+- Use `--frozen` for CI parity. Use `uv sync` without it only when refreshing the lockfile; review the diff for unrelated changes.
 
 ## Test Commands
 Primary suite:
 
 ```bash
-uv run pytest -v
+uv run --frozen pytest -v
+uv run --frozen just test
 ```
 
 Useful focused runs:
 
 ```bash
-uv run pytest tests/test_api.py -v
-uv run pytest tests/test_api.py::test_get -q
-uv run pytest tests/test_runner.py -v
-uv run pytest -k version -v
-uv run pytest --maxfail=1 -x
+uv run --frozen pytest tests/test_api.py -v
+uv run --frozen pytest tests/test_api.py::test_get -q
+uv run --frozen pytest tests/test_runner.py -v
+uv run --frozen pytest -k version -v
+uv run --frozen pytest --maxfail=1 -x
 ```
 
 - Prefer a single test or single file while iterating, then run the relevant broader suite.
@@ -64,31 +68,51 @@ uv run pytest --maxfail=1 -x
 ## Lint, Format, and Type Check
 
 ```bash
-uv run ruff check src tests scripts
-uv run ruff check --fix src tests scripts
-uv run ruff format src tests scripts
-uv run mypy src
-uv run prek run --all-files
+uv run --frozen ruff check src tests scripts
+uv run --frozen ruff check --fix src tests scripts
+uv run --frozen ruff format src tests scripts
+uv run --frozen ruff format --check src tests scripts
+uv run --frozen mypy src tests scripts
+uv run --frozen ty check src tests scripts
+uv run --frozen just typecheck
+uv run --frozen prek run --all-files
 ```
 
-- CI runs `pytest`, `ruff check`, and `mypy`.
-- CI lint paths are `src/ tests/ scripts/`; release linting only covers `src/ tests/`.
+- CI and Release run pytest, Ruff lint and format checks, mypy, and ty. Keep lint and type checks scoped to `src tests scripts`.
+- Changes to `main` require an up-to-date PR with all four Python jobs (3.12–3.15) passing. The 3.14 job also exercises the installed Linux wheel.
 - Pre-commit hooks cover YAML validation, EOF/trailing-whitespace fixes, `uv-lock`, Ruff, and gitleaks.
 
 ## Build and Smoke Commands
 
 ```bash
-uv build
-uv build --wheel --out-dir dist
-uv build --sdist --out-dir dist
-uv run python scripts/build_platform_wheel.py --fnox-version 1.0.0 --output dist/
-uv run fnox-py which
-uv run fnox-py version
-uv run fnox-py doctor
+uv run --frozen python scripts/release_version.py
+uv run --frozen python scripts/build_platform_wheel.py --output dist/
+uv run --frozen fnox-py which
+uv run --frozen fnox-py version
+uv run --frozen fnox-py doctor
 ```
 
-- `scripts/build_platform_wheel.py` reads `FNOX_VERSION.txt` and `FNOX_HASHES.json` when `--fnox-version` is omitted.
-- The release workflow builds platform wheels, runs a wheel-content smoke check, then publishes to TestPyPI and PyPI.
+- Start with an empty `dist/`. The builder uses `FNOX_VERSION.txt` and `FNOX_HASHES.json`. Plain `uv build` produces a wheel without the bundled executable; do not publish it.
+- For the Linux x86-64 CI check, use this instead of the full build. Start with a fresh `.smoke` environment:
+
+```bash
+uv run --frozen python scripts/build_platform_wheel.py --platforms fnox-x86_64-unknown-linux-gnu
+uv venv .smoke --python 3.14
+uv pip install --python .smoke --no-index --only-binary :all: --find-links dist fnox-py
+.smoke/bin/python -I tests/smoke_wheel.py
+```
+
+- The release workflow builds all platform wheels plus the sdist, then smoke-tests installed wheels on Linux, macOS, and Windows before publishing.
+- Source distributions must use PAX/POSIX tar headers (`uv_build` 0.14); `tests/test_build_platform_wheel.py::test_sdist_uses_posix_headers` checks this directly.
+- Branch dispatches rehearse the build and smoke tests without publishing. An approved matching `v` tag dispatch publishes to TestPyPI, then PyPI, then creates a GitHub release with `--latest=false`.
+
+## Upstream Sync and Release
+
+- Scheduled and manual `Sync upstream fnox` runs on `main` update one rolling `sync/fnox-latest` PR. It skips current or already-proposed versions; `version` targets a specific stable release and `force` recomputes. Configure the GitHub App with contents/PR write via Actions variable `FNOX_SYNC_APP_ID` and secret `FNOX_SYNC_APP_PRIVATE_KEY`; no auto-merge is configured.
+- Manual sync: `uv run --frozen python scripts/sync_upstream.py --version X.Y.Z` then `uv run --frozen just sync-version`. Review `FNOX_VERSION.txt`, `FNOX_HASHES.json`, `pyproject.toml`, and `uv.lock` together.
+- Backfills require an explicit older `--version` with `--backfill` on a separate branch; the script refuses downgrades without it, and scheduled sync cannot request one. Never merge a downgrade to `main`; test the branch and dispatch Release only on its approved `vX.Y.Z` tag.
+- Merging a `FNOX_VERSION.txt` change to `main` requests publication: `automated-tags.yml` creates the tag if missing and dispatches Release only for a newly created tag. For wrapper-only fixes use a reviewed `.postN` package version and matching tag, leaving binary pins untouched.
+- `release-failures.yml` opens a GitHub issue mentioning the owner on failure or timeout of sync, tagging, or Release. Repeat failures add run links to the same open issue per workflow. Verify the tag, both indexes, and GitHub Release before retrying; follow the [recovery steps](README.md#maintainer-workflow). Never move a tag or republish existing files. Close the alert after verifying recovery.
 
 ## Architecture Expectations
 - Keep the wrapper thin and focused on subprocess orchestration.
@@ -116,7 +140,7 @@ uv run fnox-py doctor
 - Use `TypedDict` for structured dict-like data when appropriate; the wheel builder already follows this pattern.
 - Mypy is strict: `disallow_untyped_defs`, `disallow_any_generics`, `warn_return_any`, and `no_implicit_reexport` are enabled.
 - If you must ignore a type error, use a precise code; `ignore-without-code` is enabled.
-- Pyright is configured for both `src/**` and `tests/**`, even though CI only runs mypy on `src/`.
+- Pyright is optional for editor use; CI enforces mypy and ty.
 
 ### Naming
 - Use `snake_case` for modules, functions, variables, and fixtures.
@@ -131,6 +155,7 @@ uv run fnox-py doctor
 - Do not swallow exceptions silently; avoid broad `except Exception` unless you immediately re-raise a more specific domain error.
 - Use `check=False` only when callers intentionally need a non-zero result object.
 - In CLI code, print user-facing failures to stderr and exit non-zero.
+- Treat `FnoxResult` and `FnoxCommandError` attributes (`cmd`, `stdout`, `stderr`) as sensitive. Default `str`/`repr` omit arguments and output, and CLI failures print only the error, not raw captured output; never log raw results, lease/export responses, or secrets. CLI passthrough forwards native output unchanged.
 
 ### Paths, Processes, and Output
 - Prefer `pathlib.Path` over manual path-string manipulation.
@@ -155,12 +180,13 @@ uv run fnox-py doctor
 - Prefer isolated unit tests with fake shell scripts and patched binary discovery over real external dependencies.
 - Assert exact argv lists when testing command construction.
 - When adding exceptions or result objects, test both behavior and stored attributes.
+- Test that result and command-error representations hide sensitive arguments and captured output.
 - For CLI behavior, assert stdout, stderr, and exit codes explicitly.
 
 ## Change Checklist
 - Add or update focused tests.
 - Run at least the most relevant single test or test file.
-- Run `uv run ruff check src tests scripts` after code changes.
-- Run `uv run mypy src` when source typing may be affected.
+- Run `uv run --frozen ruff check src tests scripts` and `uv run --frozen ruff format --check src tests scripts` after code changes.
+- Run `uv run --frozen mypy src tests scripts` and `uv run --frozen ty check src tests scripts` when typing may be affected.
 - Update `src/fnox_py/__init__.py` if you changed the public surface.
-- If packaging changes, review `scripts/build_platform_wheel.py` together with `.github/workflows/release.yml`.
+- If packaging changes, review `scripts/build_platform_wheel.py`, `scripts/release_version.py`, and the release/tag/sync workflows together.
