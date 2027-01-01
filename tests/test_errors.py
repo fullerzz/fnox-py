@@ -1,3 +1,5 @@
+import pytest
+
 from fnox_py.errors import FnoxCommandError, FnoxError, FnoxNotFoundError, FnoxTimeoutError
 
 
@@ -15,9 +17,10 @@ def test_command_error_attributes() -> None:
     assert err.stderr == "err msg"
     assert err.cmd == ["fnox", "get", "KEY"]
     assert "exit code 1" in str(err)
-    assert "err msg" in str(err)
 
 
-def test_command_error_falls_back_to_stdout() -> None:
-    err = FnoxCommandError(2, "stdout fallback", "", ["fnox"])
-    assert "stdout fallback" in str(err)
+@pytest.mark.parametrize("stderr", ["", "sensitive-stderr"])
+def test_command_error_hides_output(stderr: str) -> None:
+    err = FnoxCommandError(2, "sensitive-output", stderr, ["fnox", "sensitive-arg"])
+    if "sensitive" in str(err) or "sensitive" in repr(err):
+        pytest.fail("command error discloses arguments or output")

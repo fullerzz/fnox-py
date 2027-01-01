@@ -1,5 +1,9 @@
 # fnox-py
 
+[![CI](https://github.com/fullerzz/fnox-py/actions/workflows/ci.yml/badge.svg)](https://github.com/fullerzz/fnox-py/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/fnox-py)](https://pypi.org/project/fnox-py/)
+[![Python](https://img.shields.io/pypi/pyversions/fnox-py)](https://pypi.org/project/fnox-py/)
+
 `fnox-py` is a thin Python wrapper around the [`fnox`](https://github.com/jdx/fnox) secrets management tool.
 
 It does not reimplement `fnox` behavior in Python. Instead, it:
@@ -32,7 +36,7 @@ pip install fnox-py
 
 ### Bundled binary vs source install
 
-Platform wheels are intended to bundle the `fnox` binary.
+Wheels bundle `fnox` for Linux (glibc), macOS and Windows on x86-64 and ARM64.
 
 If you install from source instead of a platform wheel, `fnox-py` requires a real `fnox` executable to be available via:
 
@@ -76,7 +80,7 @@ from fnox_py import (
 )
 
 value = get("MY_SECRET")
-all_values = export_json()
+all_values = export_json()["secrets"]
 schema_doc = schema()
 profile_names = profiles()
 provider_names = providers()
@@ -111,12 +115,13 @@ from fnox_py import get
 decoded = get("TLS_CERT", base64_decode=True)
 ```
 
-Export all secrets as JSON:
+Export eligible secrets as JSON. The result preserves the upstream document, including optional `metadata`:
 
 ```python
 from fnox_py import export_json
 
 data = export_json(profile="dev")
+values = data["secrets"]
 ```
 
 Inspect schema, profiles, providers, and config files:
@@ -188,6 +193,7 @@ With no arguments, `fnox-py` runs `fnox` with no extra argv.
 
 `fnox-py` currently exports:
 
+- `ExportData` (typed export document)
 - `config_files`
 - `export_json`
 - `get`
@@ -212,6 +218,10 @@ Library calls raise typed exceptions:
 - `FnoxCommandError` when `fnox` exits non-zero
 - `FnoxTimeoutError` on subprocess timeout
 - `FnoxError` as the base exception type
+
+Command failures and result representations omit arguments and captured output. The
+`cmd`, `stdout` and `stderr` attributes still contain raw data; do not log them or
+lease/export responses. CLI passthrough forwards the native command’s output unchanged.
 
 ## Development
 
@@ -244,7 +254,7 @@ uv run ruff check src tests scripts
 Type-check:
 
 ```bash
-uv run mypy src
+uv run --frozen just typecheck
 ```
 
 Build distributions:
@@ -263,15 +273,46 @@ uv build
 4. rewriting wheel metadata
 5. building an sdist
 
-The upstream `fnox` version to bundle is read from `FNOX_VERSION.txt` at the repo root by default. To override it, pass `--fnox-version`:
+Build and exercise a Linux x86-64 wheel from the pinned release:
 
 ```bash
-uv run python scripts/build_platform_wheel.py --fnox-version 1.0.0 --output dist/
+uv run --frozen python scripts/build_platform_wheel.py --platforms fnox-x86_64-unknown-linux-gnu
+uv venv .smoke --python 3.14
+uv pip install --python .smoke --no-index --only-binary :all: --find-links dist fnox-py
+.smoke/bin/python -I tests/smoke_wheel.py
 ```
 
-Expected upstream archive and extracted binary SHA256 values are pinned in `FNOX_HASHES.json` and verified during release builds.
+Use an empty `dist/` directory. The smoke test uses a temporary home, a plain provider,
+two profiles and (on POSIX) a local command lease. No cloud credentials are needed.
 
-To bump the bundled version, update `FNOX_VERSION.txt`, refresh `FNOX_HASHES.json`, and commit both changes.
+### Maintainer workflow
+
+- The scheduled sync updates one `sync/fnox-latest` PR. It skips a version already
+  on `main` or proposed. Use **Sync upstream fnox** on `main` with a specific stable
+  version to target a missed release newer than `main`; `force` recomputes the pins.
+- For automatic PR checks, install a repository-scoped GitHub App with contents and
+  pull requests write access. Set `FNOX_SYNC_APP_ID` as an Actions variable and
+  `FNOX_SYNC_APP_PRIVATE_KEY` as an Actions secret. Without them, the default token
+  may require approval for PR CI. No automatic merging is configured.
+- For a manual update, run `uv run --frozen python scripts/sync_upstream.py --version X.Y.Z`
+  then `uv run just sync-version`. Review the version file, archive and executable
+  hashes, `pyproject.toml` and `uv.lock` together. The builder verifies both hashes.
+- For an older, unpublished version, use a separate branch and add `--backfill` to
+  the manual sync command. Never merge that downgrade to `main`. Verify the pins,
+  test the branch and dispatch Release only on its approved `vX.Y.Z` tag. Scheduled
+  sync cannot request a backfill.
+- **Merging a change to `FNOX_VERSION.txt` into `main` requests publication.**
+  The tag workflow dispatches Release on the new tag. A branch dispatch only builds
+  and tests. Tag builds must pass installed-wheel checks on Linux, macOS and Windows
+  before TestPyPI and then PyPI. Verify both indexes after publishing.
+- For a wrapper-only correction, leave the binary pins unchanged, set the package
+  version to `X.Y.Z.post1` (or the next post number), refresh `uv.lock` and review.
+  After approval, tag the reviewed commit `vX.Y.Z.post1` and dispatch Release on that
+  tag manually. Never move an existing tag or republish an existing file.
+- If dispatch failed after tagging, first check the tag’s commit and both indexes.
+  Dispatch Release on the original tag only when nothing uploaded. Otherwise retry
+  only failed jobs using the original artifacts; if an index has a partial set,
+  reconcile file hashes before continuing. Do not skip conflicting uploads.
 
 ## Notes
 

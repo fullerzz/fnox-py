@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 
 import pytest
 
 from fnox_py.errors import FnoxCommandError, FnoxTimeoutError
 from fnox_py.runner import FnoxResult, run
+
+
+def test_result_repr_hides_output() -> None:
+    result = FnoxResult(0, "sensitive-output", "sensitive-error", ["fnox", "sensitive-arg"])
+    if "sensitive" in repr(result) or "returncode=0" not in repr(result):
+        pytest.fail("only the exit status should be visible by default")
 
 
 def test_successful_run(monkeypatch_binary: Path) -> None:
@@ -49,8 +56,11 @@ def test_cwd(monkeypatch_binary: Path, tmp_path: Path) -> None:
 def test_timeout(monkeypatch_binary: Path) -> None:
     script = monkeypatch_binary
     script.write_text("#!/bin/sh\nsleep 10\n")
-    with pytest.raises(FnoxTimeoutError):
-        run([], timeout=0.1)
+    args = ["sensitive-arg"]
+    with pytest.raises(FnoxTimeoutError) as caught:
+        run(args, timeout=0.1)
+    if "sensitive-arg" in "".join(traceback.format_exception(caught.value)):
+        pytest.fail("timeout traceback discloses arguments")
 
 
 def test_input(monkeypatch_binary: Path) -> None:

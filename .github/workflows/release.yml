@@ -2,11 +2,9 @@ name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      fnox_version:
-        description: "Optional upstream fnox version to bundle (defaults to FNOX_VERSION.txt)"
-        required: false
-        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -19,26 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Log release trigger
-        run: |
-          case "${{ github.event_name }}" in
-            push)
-              echo "Release started by tag push: ${{ github.ref }}"
-              ;;
-            workflow_dispatch)
-              echo "Release started by workflow_dispatch on ref: ${{ github.ref }}"
-              if [ -n "${{ inputs.fnox_version }}" ]; then
-                echo "workflow_dispatch requested fnox_version=${{ inputs.fnox_version }}"
-              else
-                echo "workflow_dispatch is using FNOX_VERSION.txt from the checked out ref"
-              fi
-              ;;
-            *)
-              echo "::error::Unexpected event: ${{ github.event_name }}"
-              exit 1
-              ;;
-          esac
-
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -47,32 +25,18 @@ jobs:
       - name: Set up Python
         run: uv python install
 
-      - name: Install dependencies
-        run: uv sync --frozen
+      - name: Check release pins and tag
+        run: uv run --frozen python scripts/release_version.py
 
-      - name: Run tests
-        run: uv run pytest
-
-      - name: Run linting
-        run: uv run ruff check src/ tests/
-
-      - name: Run type checking
-        run: uv run mypy src/
+      - name: Test, lint and type check
+        run: |
+          uv run --frozen pytest
+          uv run --frozen ruff check src tests scripts
+          uv run --frozen ruff format --check src tests scripts
+          uv run --frozen just typecheck
 
       - name: Build platform wheels
-        run: |
-          args=(--output dist/)
-          if [ -n "${{ inputs.fnox_version }}" ]; then
-            args+=(--fnox-version "${{ inputs.fnox_version }}")
-          fi
-          uv run python scripts/build_platform_wheel.py "${args[@]}"
-
-      - name: Smoke test — verify wheel contents
-        run: |
-          for whl in dist/*.whl; do
-            echo "--- $whl ---"
-            python -m zipfile -l "$whl" | head -20
-          done
+        run: uv run --frozen python scripts/build_platform_wheel.py --output dist/
 
       - name: Generate artifact checksums
         run: shasum -a 256 dist/* > "$RUNNER_TEMP/dist.SHA256SUMS"
@@ -88,8 +52,33 @@ jobs:
           name: dist
           path: dist/
 
-  publish-testpypi:
+  smoke:
     needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Exercise the installed wheel and its native binary
+        shell: bash
+        run: |
+          uv venv --python 3.14 .smoke
+          uv pip install --python .smoke --no-index --only-binary :all: --find-links dist fnox-py
+          python_bin=.smoke/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then python_bin=.smoke/Scripts/python.exe; fi
+          "$python_bin" -I tests/smoke_wheel.py
+
+  publish-testpypi:
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     environment: testpypi
@@ -129,3 +118,16 @@ jobs:
         with:
           attestations: true
           print-hash: true
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Record the published tag without promoting a backfill
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --latest=false

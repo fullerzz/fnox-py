@@ -3,22 +3,30 @@ alias fmt := format
 _default:
     @just --list
 
+# Sync dependencies from the lockfile
+setup:
+    uv sync --frozen
+
 # Run pytest test suite
 test:
-    uv run pytest tests
+    uv run --frozen pytest tests
 
 # Run ruff linter
 lint:
-    uv run ruff check --fix .
+    uv run --frozen ruff check src tests scripts
 
 # Run mypy and ty type checkers
 typecheck:
-    uv run mypy .
-    uv run ty .
+    uv run --frozen mypy src tests scripts
+    uv run --frozen ty check src tests scripts
 
-# Run the ruff formatter
+# Format Python sources
 format:
-    uv run ruff format .
+    uv run --frozen ruff format src tests scripts
+
+# Verify formatting without editing files
+format-check:
+    uv run --frozen ruff format --check src tests scripts
 
 # Run python script with uv that updates version in pyproject.toml to match FNOX_VERSION.txt
 _update-pyproject:
@@ -29,7 +37,6 @@ _update-pyproject:
     version = Path("FNOX_VERSION.txt").read_text().strip()
     pyproject = Path("pyproject.toml")
     updated, count = re.subn(r"(?m)^version = \".*\"$", f"version = \"{version}\"", pyproject.read_text(), count=1)
-    assert count == 1, "project version not found"
     if count != 1:
         raise ValueError("project version not found")
     pyproject.write_text(updated)

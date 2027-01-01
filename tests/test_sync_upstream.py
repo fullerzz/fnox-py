@@ -149,23 +149,22 @@ def _make_mock_response(data: dict[str, Any]) -> MagicMock:
     return mock_resp
 
 
-def test_fetch_latest_release_parses_response(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_release_parses_response(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     mock_resp = _make_mock_response(
         {
             "tag_name": "v1.19.0",
             "html_url": "https://github.com/jdx/fnox/releases/tag/v1.19.0",
-            "body": "Release notes here",
+            "assets": [{"name": "file.zip", "digest": None}],
         }
     )
     monkeypatch.setattr(mod, "urlopen", lambda _req: mock_resp)
 
-    result = mod._fetch_latest_release()
-    assert result["tag_name"] == "v1.19.0"
-    assert result["html_url"] == "https://github.com/jdx/fnox/releases/tag/v1.19.0"
-    assert result["body"] == "Release notes here"
+    result = mod._fetch_release()
+    if result != {"version": "1.19.0", "digests": {"file.zip": None}}:
+        pytest.fail("Unexpected release metadata")
 
 
-def test_fetch_latest_release_sends_auth_header(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_release_sends_auth_header(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     mock_resp = _make_mock_response(
         {
             "tag_name": "v1.19.0",
@@ -183,12 +182,12 @@ def test_fetch_latest_release_sends_auth_header(mod: ModuleType, monkeypatch: py
     monkeypatch.setattr(mod, "urlopen", fake_urlopen)
 
     test_token = "ghp_test123"  # noqa: S105
-    mod._fetch_latest_release(token=test_token)
+    mod._fetch_release(token=test_token)
     assert len(captured_req) == 1
     assert captured_req[0].get_header("Authorization") == f"Bearer {test_token}"
 
 
-def test_fetch_latest_release_no_auth_without_token(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_release_no_auth_without_token(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     mock_resp = _make_mock_response(
         {
             "tag_name": "v1.19.0",
@@ -205,7 +204,7 @@ def test_fetch_latest_release_no_auth_without_token(mod: ModuleType, monkeypatch
 
     monkeypatch.setattr(mod, "urlopen", fake_urlopen)
 
-    mod._fetch_latest_release(token=None)
+    mod._fetch_release(token=None)
     assert len(captured_req) == 1
     assert not captured_req[0].has_header("Authorization")
 
@@ -289,7 +288,7 @@ def test_main_updates_when_new_version(
     monkeypatch.setattr(mod, "urlopen", lambda _req: mock_resp)
 
     fake_hashes = _make_fake_hashes(mod)
-    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w: fake_hashes)
+    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w, _digests: fake_hashes)
     monkeypatch.setattr("sys.argv", ["sync_upstream.py"])
 
     mod.main()
@@ -320,7 +319,7 @@ def test_main_force_updates_even_when_version_matches(
     monkeypatch.setattr(mod, "urlopen", lambda _req: mock_resp)
 
     fake_hashes = _make_fake_hashes(mod)
-    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w: fake_hashes)
+    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w, _digests: fake_hashes)
     monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--force"])
 
     mod.main()
@@ -349,7 +348,7 @@ def test_main_dry_run_does_not_write(
     monkeypatch.setattr(mod, "urlopen", lambda _req: mock_resp)
 
     fake_hashes = _make_fake_hashes(mod)
-    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w: fake_hashes)
+    monkeypatch.setattr(mod, "_compute_platform_hashes", lambda _v, _w, _digests: fake_hashes)
     monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--dry-run"])
 
     mod.main()
@@ -359,3 +358,136 @@ def test_main_dry_run_does_not_write(
     assert "Dry run" in captured.out
     assert version_file.read_text() == "1.18.0\n"
     assert not hashes_file.exists()
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v01.2.3",
+        "1.02.3",
+        "1.2.00",
+        "v1.2",
+        "1.2.3-rc1",
+        "1.2.3+build",
+        "v1.2.3\n",
+        "\u0661.2.3",
+        "1.2.3/..",
+        "v1.2.3$(id)",
+        None,
+    ],
+)
+def test_invalid_stable_version(mod: ModuleType, tag: str | None) -> None:
+    with pytest.raises(ValueError, match="stable"):
+        mod._normalize_version(tag)
+
+
+def test_invalid_requested_version_before_request(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    request = MagicMock()
+    monkeypatch.setattr(mod, "urlopen", request)
+    monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--version", "../latest"])
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    if exc.value.code != 2:
+        pytest.fail("Expected an argument error")
+    request.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [["--proposed-version", "1.10.0"], ["--force", "--version", "1.8.0"]])
+def test_skip_before_download(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, extra: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    version = "1.8.0" if "--force" in extra else "1.10.0"
+    monkeypatch.setattr(mod, "_read_current_version", lambda: "1.9.0")
+    monkeypatch.setattr(mod, "urlopen", lambda _req: _make_mock_response({"tag_name": f"v{version}"}))
+    compute = MagicMock()
+    monkeypatch.setattr(mod, "_compute_platform_hashes", compute)
+    monkeypatch.setattr("sys.argv", ["sync_upstream.py", *extra, "--dry-run"])
+    mod.main()
+    compute.assert_not_called()
+    if "UPDATED=false" not in capsys.readouterr().out:
+        pytest.fail("Expected unchanged sync")
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"tag_name": "v1.10.1"},
+        {"tag_name": "v1.10.0", "draft": True},
+        {"tag_name": "v1.10.0", "prerelease": True},
+        {"tag_name": "v1.10.0\nBAD=true"},
+    ],
+)
+def test_reject_unexpected_release(mod: ModuleType, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]) -> None:
+    monkeypatch.setattr(mod, "urlopen", lambda _req: _make_mock_response(metadata))
+    monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--version", "1.10.0", "--dry-run"])
+    compute = MagicMock()
+    monkeypatch.setattr(mod, "_compute_platform_hashes", compute)
+    with pytest.raises(ValueError, match=r"stable|does not match"):
+        mod.main()
+    compute.assert_not_called()
+
+
+def test_manual_backfill_requires_explicit_version(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--backfill"])
+    fetch = MagicMock()
+    monkeypatch.setattr(mod, "_fetch_release", fetch)
+    with pytest.raises(SystemExit, match=r"^2$"):
+        mod.main()
+    fetch.assert_not_called()
+
+
+def test_manual_backfill_from_newer_base(mod: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["sync_upstream.py", "--version", "1.8.0", "--backfill", "--dry-run"])
+    monkeypatch.setattr(mod, "_read_current_version", lambda: "1.9.0")
+    monkeypatch.setattr(mod, "urlopen", lambda _req: _make_mock_response({"tag_name": "v1.8.0"}))
+    compute = MagicMock()
+    monkeypatch.setattr(mod, "_compute_platform_hashes", compute)
+    mod.main()
+    compute.assert_called_once()
+
+
+def test_force_specific_proposal(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request = MagicMock(
+        return_value=_make_mock_response(
+            {
+                "tag_name": "v1.10.0",
+                "body": "BAD=true",
+                "html_url": "BAD=true",
+                "assets": [{"name": "archive.zip", "digest": "sha256:abc"}],
+            }
+        )
+    )
+    monkeypatch.setattr(mod, "urlopen", request)
+    monkeypatch.setattr(mod, "_read_current_version", lambda: "1.9.0")
+    compute = MagicMock()
+    monkeypatch.setattr(mod, "_compute_platform_hashes", compute)
+    monkeypatch.setattr(
+        "sys.argv", ["sync_upstream.py", "--version", "v1.10.0", "--proposed-version", "1.10.0", "--force", "--dry-run"]
+    )
+    mod.main()
+    if request.call_args.args[0].full_url != "https://api.github.com/repos/jdx/fnox/releases/tags/v1.10.0":
+        pytest.fail("Expected specific release endpoint")
+    compute.assert_called_once()
+    if compute.call_args.args[2] != {"archive.zip": "sha256:abc"} or "BAD=true" in capsys.readouterr().out:
+        pytest.fail("Unexpected metadata handling")
+
+
+@pytest.mark.parametrize("digest", [None, "sha256:" + hashlib.sha256(b"archive").hexdigest(), "sha256:wrong"])
+def test_check_digest_before_extract(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, digest: str | None
+) -> None:
+    asset = "fnox-x86_64-pc-windows-msvc"
+    monkeypatch.setattr(mod, "ASSET_NAMES", [asset])
+    monkeypatch.setattr(mod, "_download_archive", lambda _url, dest: dest.write_bytes(b"archive"))
+    extract = MagicMock(return_value="binary")
+    monkeypatch.setattr(mod, "_extract_binary_and_hash", extract)
+    digests = {asset + ".zip": digest}
+    if digest == "sha256:wrong":
+        with pytest.raises(ValueError, match="digest"):
+            mod._compute_platform_hashes("1.2.3", tmp_path, digests)
+        extract.assert_not_called()
+    else:
+        mod._compute_platform_hashes("1.2.3", tmp_path, digests)
+        extract.assert_called_once()
