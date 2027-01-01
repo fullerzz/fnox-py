@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import shutil
 import stat
+import subprocess
 import tarfile
 import zipfile
 from io import BytesIO
@@ -28,6 +30,21 @@ def _load_module() -> ModuleType:
 @pytest.fixture(scope="module")
 def mod() -> ModuleType:
     return _load_module()
+
+
+def test_sdist_uses_posix_headers(tmp_path: Path) -> None:
+    subprocess.run(  # noqa: S603
+        ["uv", "build", "--sdist", "--out-dir", str(tmp_path)],  # noqa: S607
+        cwd=SCRIPT_PATH.parents[1],
+        check=True,
+    )
+    [sdist] = tmp_path.glob("*.tar.gz")
+    # PAX uses POSIX headers even when no extended attributes are needed.
+    with gzip.open(sdist, "rb") as raw, tarfile.open(sdist) as archive:
+        for member in archive:
+            raw.seek(member.offset_data - tarfile.BLOCKSIZE + 257)
+            if raw.read(8) != tarfile.POSIX_MAGIC:
+                pytest.fail(f"Non-POSIX tar header for {member.name}")
 
 
 def test_normalize_fnox_version_strips_v_prefix(mod: ModuleType) -> None:
