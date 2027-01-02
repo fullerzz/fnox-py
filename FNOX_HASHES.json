@@ -1,28 +1,28 @@
 {
-  "1.59.0": {
+  "1.60.0": {
     "fnox-aarch64-apple-darwin": {
-      "archive_sha256": "114e02c175505c35fa7930aa6a977d9e9cbf8719f2937f4ab74061012bddb0ff",
-      "binary_sha256": "dad42144f1fb0fe7b13ee3101e05eb470d06505eecf6183e6fbad9936bea57c7"
+      "archive_sha256": "069b60def7f42c9a34602f88e41e9b3a84df78fd4fb054b5278079e83ce41ac9",
+      "binary_sha256": "959cfcc8b2ab7f341737677e87d252993efe2c90c2aeb2e9daf29752c1a0f21e"
     },
     "fnox-aarch64-pc-windows-msvc": {
-      "archive_sha256": "7d89ce699e946ef97da411a4c4d1f448ec2727d391c828d276003b20de754622",
-      "binary_sha256": "af8f8c14a88863ec83669b3c6bc40e8a786518f0aa920104325919bd9c000cfd"
+      "archive_sha256": "1a76c24fa8a2c531c6f2a9ddab2f93965f1ae8aafd32ac8f6f841bd91585aaec",
+      "binary_sha256": "34790f63560f8654e10a587b8c925c9b86de3dfcfb01c94591e211585581e13a"
     },
     "fnox-aarch64-unknown-linux-gnu": {
-      "archive_sha256": "5aefaca7f8e1f54e2c29b2029749ae903e683f807374d161d826158751765952",
-      "binary_sha256": "3e410680722cdb6143f652be425fe19e11c23a7f5c9c30d50f2fd7d00e4ddcc0"
+      "archive_sha256": "91bd081a110cc797e38f676df34e24492bc4317baeddbcddf4617f35f6099229",
+      "binary_sha256": "45d6da6eab9b45c919dd402913e0f62ab20857e50141713ea8d80338dfb5e525"
     },
     "fnox-x86_64-apple-darwin": {
-      "archive_sha256": "ece15bfe04052d8994ec83bdd2357a71c331cddb6b6691f1528f00ea8f853e4b",
-      "binary_sha256": "49744ea4b02f159d06345b15c73cdc4d47bfdff52ef3dfcbe6c7c41166735faf"
+      "archive_sha256": "9150d164915dc6cc906252792f15568b80125f45d96aa9ec7500736c4eb9f69e",
+      "binary_sha256": "dccecc524d5d6e3f994737c4916a7d3954d2744e3f90c10684041e81387c2767"
     },
     "fnox-x86_64-pc-windows-msvc": {
-      "archive_sha256": "f7e80720581b52a16e69400310127bc2ebcb16363aef50079a3c87ce86776df8",
-      "binary_sha256": "7f6b477f462c388828b6d2b58e24cbf80f6c30e2f6dc58fd28b38d5b700ce373"
+      "archive_sha256": "db671fb1c47dc5a84ef07c3707bde70f0e564741714228f39e3b231f06c6723b",
+      "binary_sha256": "3adc412b2767aabc6a50d7da4438c9ac22f5e23199a9db71fe4b0f951de76173"
     },
     "fnox-x86_64-unknown-linux-gnu": {
-      "archive_sha256": "bed79fd1566a919a9ffb1177589a519447dc86d94b2a9eaca8c1df52598e5a15",
-      "binary_sha256": "a8e595f96f97cc57c163d11fc4c5d5e177e7041e57a8463cf8d2a834d9dd925f"
+      "archive_sha256": "14a355d75be2568a8a0f4da2c51c444124951a04e58ba1c8a96f4e04aa6b836f",
+      "binary_sha256": "9176a955671479fb915299052b38db648c5052116b330b4a7645269b01779b98"
     }
   }
 }
